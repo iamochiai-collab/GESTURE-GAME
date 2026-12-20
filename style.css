@@ -193,6 +193,7 @@ button.pchip{cursor:pointer}
 
 /* ---------- ズーム防止（ダブルタップ・入力時の拡大） ---------- */
 html{-webkit-text-size-adjust:100%;text-size-adjust:100%}
+html{touch-action:manipulation}
 body{touch-action:manipulation;
   padding:env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left)}
 button,.btn,.pchip,.seg button,.icon-btn,select{touch-action:manipulation;-webkit-user-select:none;user-select:none;-webkit-touch-callout:none}
