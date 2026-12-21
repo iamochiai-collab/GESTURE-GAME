@@ -489,6 +489,15 @@ function startError(){
   if (r < 2 || b < 2) return 'チーム戦は、それぞれのチームに2人以上必要です';
   return '';
 }
+// 順番リスト（Firebase がオブジェクトで返しても配列としてあつかう）
+const orderOf = g => Array.isArray(g.order) ? g.order : Object.values(g.order || {});
+// 途中から入った人も、最後に順番に入れた順番リスト
+function fullOrder(g){
+  const order = orderOf(g).slice(), inOrder = new Set(order);
+  const late = playerList().filter(p => p.online && !inOrder.has(p.id));
+  for (let r = 0; r < (Number(g.cfg && g.cfg.turnsEach) || 1); r++) late.forEach(p => order.push(p.id));
+  return { order, added: late.length > 0 };
+}
 function buildOrder(ps, c){
   const order = [];
   if (c.battle === 'solo'){
@@ -505,7 +514,8 @@ function startGame(){
   const c = JSON.parse(JSON.stringify(settings()));
   c.limitSec = clampLimit(c.limitSec);
   if (S.pass) store.set(PASS_SET_KEY, JSON.stringify({ ...c, genres:c.genres }));
-  const ps = onlinePlayers();
+  // 部屋にいる人は全員、順番に入れる（スマホが一時的にスリープして通信が切れている人も、もどってくれば演じられる）
+  const ps = playerList();
   const order = buildOrder(ps, c);
   const game = { phase:'ready', cfg:c, order, turn:0, actorId:order[0], correct:0, pass:0,
     wordNo:0, deckPos:0, seed:(Math.random() * 2147483647) | 0, teamScores:{ red:0, blue:0 } };
@@ -562,14 +572,19 @@ function doPass(){
   upd({ 'game/pass':(g.pass || 0) + 1, 'game/wordNo':(g.wordNo || 0) + 1, 'game/deckPos':(g.deckPos || 0) + 1,
     [`log/${newKey()}`]:{ type:'pass', word:w ? w.display : '', t:now } });
 }
-function nextTurn(){
+// phase / turn：ボタンを出したときの場面。ちがっていたら（2回タップ・ほかの人が先に進めた）なにもしない
+function nextTurn(phase, turn){
   const g = G();
   if (!(isHost() || g.actorId === S.pid)) return;
   if (!['ready', 'turnEnd'].includes(g.phase)) return;
+  if (phase && g.phase !== phase) return;
+  if (turn != null && turn !== '' && Number(turn) !== (g.turn || 0)) return;
   const t = (g.turn || 0) + 1;
   const base = { log:null, guesses:null, 'game/deckPos':(g.deckPos || 0) + 1, 'game/wordNo':(g.wordNo || 0) + 1 };
-  if (t >= (g.order || []).length){ upd({ ...base, 'game/phase':'final' }); return; }
-  const aid = g.order[t];
+  const { order, added } = fullOrder(g);
+  if (added) base['game/order'] = order;
+  if (t >= order.length){ upd({ ...base, 'game/phase':'final' }); return; }
+  const aid = order[t];
   upd({ ...base, 'game/phase':'ready', 'game/turn':t, 'game/actorId':aid,
     'game/actorTeam': g.cfg.battle === 'team' ? ((P()[aid] || {}).team || null) : null,
     'game/correct':0, 'game/pass':0, 'game/startAt':null, 'game/endAt':null });
@@ -644,7 +659,7 @@ function tick(){
     S.lastCount = null; S.lastWarn = null;
     if (g.phase === 'ready' && isHost() && g.order && !(P()[g.actorId] && P()[g.actorId].name)){
       const k = 'skip:' + g.seed + ':' + g.turn;
-      if (S.ending !== k){ S.ending = k; nextTurn(); }
+      if (S.ending !== k){ S.ending = k; nextTurn('ready', g.turn || 0); }
     }
   }
 }
@@ -665,7 +680,9 @@ function screenKey(){
 }
 
 function render(){
-  const key = screenKey();
+  const key = screenKey(), g = G();
+  const stage = `${key}:${g.seed}:${g.turn}:${g.phase}`;
+  if (stage !== S.stage){ S.stage = stage; S.stageAt = Date.now(); }
   if (key !== S.screenKey){
     S.screenKey = key;
     document.body.dataset.screen = key;
@@ -792,19 +809,19 @@ function fill(key){
     }
     case 'ready': {
       const a = g.actorId, actorHere = !!(P()[a] && P()[a].name), actorOn = actorHere && P()[a].online;
-      setHTML('turnNo', `ターン ${(g.turn || 0) + 1} / ${(g.order || []).length}`);
+      setHTML('turnNo', `ターン ${(g.turn || 0) + 1} / ${fullOrder(g).order.length}`);
       setHTML('readyInfo', `<div class="big-emoji">${avHTML(pEmoji(a), 'av-big')}</div><div class="turn-name">${esc(pName(a))} さんの番！</div>
         ${c.battle === 'team' ? teamBadge(g.actorTeam) : ''}<div class="rule-text"><span class="lv-tag lv-${c.level || 'normal'}">${(c.level || 'normal').toUpperCase()}</span> ${ruleText(c)}</div>`);
       if (S.pass){
         setHTML('readyAction', `<div class="note pass-hand">📱 スマホを <b>${esc(pName(a))}</b> さんに渡してね<br><span class="small">ほかの人は画面を見ないでね！</span></div>
           <button class="btn huge primary" data-action="actorStart">スタート！</button>
-          <button class="link-btn" type="button" data-action="skip">この人をとばす</button>`);
+          <button class="link-btn" type="button" data-action="skip" data-turn="${g.turn || 0}">この人をとばす</button>`);
       } else if (a === S.pid){
         setHTML('readyAction', `<div class="note">🤫 お題はあなたの画面にだけ出ます。<br>まわりの人に見えないようにしてね！</div>
           <button class="btn huge primary" data-action="actorStart">スタート！</button>`);
       } else {
         setHTML('readyAction', `<div class="note">${esc(pName(a))} さんがスタートするのを待っています…${!actorOn ? '<br><span class="small">（通信が切れているようです）</span>' : ''}</div>
-          ${isHost() ? '<button class="btn" data-action="skip">この番をとばす</button>' : ''}`);
+          ${isHost() ? `<button class="btn" data-action="skip" data-turn="${g.turn || 0}">この番をとばす</button>` : ''}`);
       }
       setHTML('scoreboard', scoreboardHTML());
       break;
@@ -841,10 +858,10 @@ function fill(key){
       setHTML('turnResultHead', head);
       setHTML('turnWords', turnWordsHTML(g, c, rec));
       setHTML('scoreboard', scoreboardHTML());
-      const last = (g.turn || 0) + 1 >= (g.order || []).length;
+      const last = (g.turn || 0) + 1 >= fullOrder(g).order.length;
       const canNext = isHost() || g.actorId === S.pid;
       setHTML('nextArea', canNext
-        ? `<button class="btn big primary" data-action="next">${last ? '結果を見る 🏆' : '次の人へ ▶'}</button>`
+        ? `<button class="btn big primary" data-action="next" data-turn="${g.turn || 0}">${last ? '結果を見る 🏆' : '次の人へ ▶'}</button>`
         : `<div class="note">次へ進むのを待っています…</div>`);
       break;
     }
@@ -1017,10 +1034,13 @@ function finalHTML(g, c){
 }
 
 // ===================== 操作 =====================
+const GAME_ACTIONS = ['start', 'actorStart', 'skip', 'next', 'forceEnd', 'again'];
 async function onClick(e){
   unlockAudio();
   const el = e.target.closest('[data-action]'); if (!el) return;
   const a = el.dataset.action;
+  // ゲームを進めるボタンは、画面が切りかわってすぐ（2回タップの2回目など）は受けつけない
+  if (GAME_ACTIONS.includes(a) && Date.now() - (S.stageAt || 0) < 700) return;
   switch (a){
     case 'home': location.href = baseUrl(); break;
     case 'copy': copyUrl(); break;
@@ -1069,9 +1089,11 @@ async function onClick(e){
     case 'actorStart': actorStart(); break;
     case 'correct': markCorrect(el.dataset.id || null); break;
     case 'pass': doPass(); break;
-    case 'skip': nextTurn(); break;
+    case 'skip':
+      if (!confirm(`${pName(G().actorId)} さんの番をとばしますか？`)) return;
+      nextTurn('ready', el.dataset.turn); break;
     case 'forceEnd': endTurn(); break;
-    case 'next': nextTurn(); break;
+    case 'next': nextTurn('turnEnd', el.dataset.turn); break;
     case 'again': playAgain(); break;
     case 'takeHost':
       if (!hostOffline() || !me()) return;
